@@ -94,3 +94,16 @@ def test_image_and_table_typeset(tmp_path):
     with pymupdf.open(out) as doc:
         assert doc[0].get_images()
         assert "Phòng Kazuma" in doc[0].get_text().replace("\xa0", " ")
+
+
+def test_tall_image_shrinks_to_fit_one_page(tmp_path):
+    """Ảnh bìa dọc cao hơn thân trang A5: trước đây Story không đặt được, dàn trang lặp mãi."""
+    import cv2
+    import numpy as np
+
+    cv2.imwrite(str(tmp_path / "bia.png"), np.full((1600, 1014), 128, np.uint8))
+    book = Book([Block("image", "Bìa", src="bia.png"), Block("h1", "CHƯƠNG I"), Block("p", "Nội dung.")])
+    out = tmp_path / "sach.pdf"
+    assert to_pdf(book, "Sách", out, resources=tmp_path) <= 2
+    with pymupdf.open(out) as doc:
+        assert doc[0].get_images()

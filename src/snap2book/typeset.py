@@ -42,6 +42,7 @@ table {{ border-collapse: collapse; width: 100%; margin: 6pt 0; font-size: {NOTE
 td, th {{ border: 0.5pt solid #888; padding: 1pt 3pt; text-align: left; vertical-align: top; }}
 """
 HEADING_MIN_PT = BODY_PT + 1  # dòng có chữ lớn hơn mức này là tiêu đề
+FIGURE_ROOM = 16  # lề trên dưới của p.figure (2 × 6pt) cộng chút dư khi tính chiều cao ảnh
 
 
 @dataclass(frozen=True)
@@ -77,7 +78,22 @@ def _cell(text: str) -> str:
     return NOTE_REF.sub(r"<sup>\1</sup>", html.escape(text))
 
 
-def _book_html(book: Book, resources: Path | None = None, width: float = 0) -> str:
+def _image_width(path: Path, width: float, height: float) -> float:
+    """Chiều rộng in của ảnh: hết bề ngang thân trang, nhưng thu lại nếu ảnh quá cao (vd. ảnh bìa
+    dọc) để cả ảnh nằm gọn trong một trang. Ảnh cao hơn thân trang thì Story không bao giờ đặt
+    được, vòng dàn trang sinh trang trống mãi."""
+    if height <= 0:
+        return width
+    try:
+        pix = pymupdf.Pixmap(str(path))
+    except Exception:  # ảnh hỏng: để Story tự xử lý
+        return width
+    if not pix.width or not pix.height:
+        return width
+    return min(width, (height - FIGURE_ROOM) * pix.width / pix.height)
+
+
+def _book_html(book: Book, resources: Path | None = None, width: float = 0, height: float = 0) -> str:
     parts = []
     after_heading = True
     for block in book.blocks:
@@ -85,7 +101,8 @@ def _book_html(book: Book, resources: Path | None = None, width: float = 0) -> s
         if block.kind == "image":
             if resources and (resources / block.src).is_file():
                 src = html.escape(block.src)
-                parts.append(f'<p class="figure"><img src="{src}" width="{width:.0f}"/></p>')
+                w = _image_width(resources / block.src, width, height)
+                parts.append(f'<p class="figure"><img src="{src}" width="{w:.0f}"/></p>')
             after_heading = False
         elif block.kind == "table":
             rows = []
@@ -183,7 +200,7 @@ class Typesetter:
         self.page = pymupdf.paper_rect(style.size)
         m = style.margin
         self.content = self.page + (m, m, -m, -m - style.footer)
-        self.body = _book_html(book, resources, self.content.width)
+        self.body = _book_html(book, resources, self.content.width, self.content.height)
 
     def _notes_html(self, nums: list[int]) -> str:
         return "".join(f'<p class="note">{n}. {html.escape(self.book.notes[n - 1])}</p>' for n in nums)
@@ -201,12 +218,18 @@ class Typesetter:
         writer = pymupdf.DocumentWriter(target)
         story = _story(self.body, self.resources)
         rules = {}
-        page_no, more = 0, True
+        page_no, more, empty = 0, True, 0
         while more:
             h = reserve.get(page_no, 0)
             bottom = min(c.y1 - h, limits.get(page_no, c.y1))
             dev = writer.begin_page(self.page)
-            more, _ = story.place(pymupdf.Rect(c.x0, c.y0, c.x1, bottom))
+            more, filled = story.place(pymupdf.Rect(c.x0, c.y0, c.x1, bottom))
+            # khối không vừa một trang (ảnh / bảng quá cao) thì trang nào cũng trống: dừng thay vì lặp mãi
+            empty = empty + 1 if more and pymupdf.Rect(filled).is_empty else 0
+            if empty > 2:
+                writer.end_page()
+                writer.close()
+                raise ValueError(f"Không dàn được trang {page_no + 1}: có khối cao hơn thân trang")
             story.draw(dev)
             if nums := notes_on.get(page_no):
                 notes = _story(self._notes_html(nums))
